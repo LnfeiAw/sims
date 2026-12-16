@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strahlteilerwürfel</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid;
+    grid-template: 1fr auto / 250px 1fr;
+    font: 16px/1.4 "Fira Sans", Arial, sans-serif;
+    color: #000;
+    background: #fff;
+  }
+  #controls { padding: 16px; border-right: 1px solid #999; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  fieldset { border: 0; margin: 0 0 20px; padding: 0; }
+  legend { padding: 0; font-weight: bold; }
+  label { display: block; padding: 4px 0; }
+  input { accent-color: #c00; margin: 0 6px 0 0; }
+  button { display: block; width: 100%; padding: 8px; margin-bottom: 8px; font: inherit; }
+  table { width: 100%; margin-top: 16px; border-collapse: collapse; }
+  caption { text-align: left; font-weight: bold; }
+  th, td { padding: 4px 0; border-bottom: 1px solid #999; }
+  th { text-align: left; font-weight: normal; }
+  td { text-align: right; font-variant-numeric: tabular-nums; }
+  #view { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  canvas { position: absolute; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  footer { grid-column: 1 / -1; padding: 4px 16px; border-top: 1px solid #999; font-size: 12px; color: #555; }
+  footer a { color: inherit; }
+  @media (max-width: 640px) {
+    body { grid-template: auto minmax(320px, 1fr) auto / 1fr; }
+    #controls { border-right: 0; border-bottom: 1px solid #999; }
+  }
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <h1>Strahlteilerwürfel</h1>
+  <fieldset id="source">
+    <legend>Lichtquelle</legend>
+    <label><input type="radio" name="mode" value="off">Aus</label>
+    <label><input type="radio" name="mode" value="laser" checked>Laser</label>
+    <label><input type="radio" name="mode" value="photon">Einzelphotonen</label>
+  </fieldset>
+  <div id="counter" hidden>
+    <button id="send">Sende Photon</button>
+    <button id="reset">Zähler zurücksetzen</button>
+    <table>
+      <caption>Klicks</caption>
+      <tr><th>Detektor 1</th><td id="n1">0</td></tr>
+      <tr><th>Detektor 2</th><td id="n2">0</td></tr>
+      <tr><th>Gesamt</th><td id="sum">0</td></tr>
+    </table>
+  </div>
+</div>
+
+<div id="view"><canvas aria-label="Versuchsaufbau, durch Ziehen drehbar"></canvas></div>
+
+<footer>
+  Nach „<a href="https://www.geogebra.org/m/afgxjkwy">Strahlteilerwürfel</a>“ von Markus Standfuß (2024),
+  basierend auf <a href="https://fiztan.phd.elte.hu/letolt/erlangen-qm/">Fabian Hennig</a>.
+  Lizenz: <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.de" rel="license">CC BY-NC-SA 4.0</a>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const canvas = $("canvas");
+const ctx = canvas.getContext("2d");
+
+const RED = "#c00";
+const FLASH = "#ffd000";
+
+let mode = "laser";          // "off" | "laser" | "photon"
+let clicks = [0, 0];         // Detektor 1 (reflektiert), Detektor 2 (transmittiert)
+let flash = -1;              // Index des gerade klickenden Detektors
+let flashTimer;
+let turn = 54 * Math.PI / 180;
+let tilt = 36 * Math.PI / 180;
+let W, H, scale;
+
+// Koordinaten wie im Original: Würfel im Ursprung, Quelle bei x < 0,
+// Detektor 1 in y-Richtung, Detektor 2 in x-Richtung.
+
+function project([x, y, z]) {
+  const depth = x * Math.sin(turn) + y * Math.cos(turn);
+  return {
+    x: W / 2 + scale * (x * Math.cos(turn) - y * Math.sin(turn)),
+    y: H / 2 - scale * (depth * Math.sin(tilt) + z * Math.cos(tilt)),
+    d: depth * Math.cos(tilt) - z * Math.sin(tilt)   // Abstand vom Betrachter
+  };
+}
+
+function path(points) {
+  ctx.beginPath();
+  points.forEach(p => ctx.lineTo(p.x, p.y));
+}
+
+let items;                   // Flächen und Linien, werden nach Tiefe sortiert
+
+function add(points, draw) {
+  const p = points.map(project);
+  items.push({ d: p.reduce((s, q) => s + q.d, 0) / p.length, draw: () => draw(p) });
+}
+
+function face(points, fill, stroke = "#000") {
+  add(points, p => {
+    path(p);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  });
+}
+
+function line(a, b, color, width) {
+  add([a, b], p => {
+    path(p);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  });
+}
+
+// Vertauscht x und y (Spiegelung am Strahlteiler)
+const mirror = ([x, y, z]) => [y, x, z];
+
+function grid() {
+  ctx.strokeStyle = "#ccc";
+  ctx.lineWidth = 1;
+  for (let i = -12; i <= 12; i += 3) {
+    path([[i, -12, -1], [i, 12, -1]].map(project));
+    ctx.stroke();
+    path([[-12, i, -1], [12, i, -1]].map(project));
+    ctx.stroke();
+  }
+}
+
+function source() {
+  const n = 32;
+  const ring = x => Array.from({ length: n }, (_, i) => {
+    const a = 2 * Math.PI * i / n;
+    return [x, Math.cos(a), Math.sin(a)];
+  });
+  const back = ring(-10), front = ring(-7);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const grey = Math.round(110 + 50 * back[i][2]);
+    const color = `rgb(${grey},${grey},${grey})`;
+    face([back[i], back[j], front[j], front[i]], color, color);
+  }
+  face(back, "#555");
+  face(front, "#555");
+}
+
+function cube() {
+  const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  c.forEach(([x, y], i) => {
+    const [u, v] = c[(i + 1) % 4];
+    line([x, y, -1], [x, y, 1], "#000", 1.5);
+    line([x, y, -1], [u, v, -1], "#000", 1.5);
+    line([x, y, 1], [u, v, 1], "#000", 1.5);
+  });
+  face([[-1, -1, -1], [1, 1, -1], [1, 1, 1], [-1, -1, 1]], "rgba(0,51,204,.2)", "#03c");
+}
+
+const SQUARE = [[10, -1, -1], [10, 1, -1], [10, 1, 1], [10, -1, 1]];
+
+function screen(map) {
+  face(SQUARE.map(map), "#000");
+  // Lichtfleck nur auf der dem Würfel zugewandten Seite
+  if (project(map([9, 0, 0])).d < project(map([10, 0, 0])).d) {
+    const spot = Array.from({ length: 20 }, (_, i) => {
+      const a = 2 * Math.PI * i / 20;
+      return map([9.95, .25 * Math.cos(a), .25 * Math.sin(a)]);
+    });
+    face(spot, "#f33", "#f33");
+  }
+}
+
+function detector(map, index) {
+  const on = flash === index;
+  const tip = map([12, 0, 0]);
+  const q = SQUARE.map(map);
+  face(q, on ? FLASH : "#777");
+  q.forEach((p, i) => face([p, q[(i + 1) % 4], tip], on ? FLASH : "#444"));
+}
+
+function beam() {
+  line([-7, 0, 0], [-1, 0, 0], RED, 6);
+  line([-1, 0, 0], [0, 0, 0], RED, 6);
+  for (const map of [p => p, mirror]) {
+    line(map([0, 0, 0]), map([1, 0, 0]), RED, 3);
+    line(map([1, 0, 0]), map([9.9, 0, 0]), RED, 3);
+  }
+}
+
+function label(text, point) {
+  const p = project(point);
+  p.y -= 2.2 * scale;        // immer über dem Bauteil
+  ctx.font = 'bold 16px "Fira Sans", Arial, sans-serif';
+  ctx.textAlign = "center";
+  const half = ctx.measureText(text).width / 2 + 6;
+  const x = Math.max(half, Math.min(W - half, p.x));
+  ctx.lineWidth = 4;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#fff";
+  ctx.strokeText(text, x, p.y);
+  ctx.fillStyle = "#000";
+  ctx.fillText(text, x, p.y);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  grid();
+
+  items = [];
+  source();
+  cube();
+  if (mode === "laser") {
+    beam();
+    screen(p => p);
+    screen(mirror);
+  } else if (mode === "photon") {
+    detector(mirror, 0);
+    detector(p => p, 1);
+  }
+  items.sort((a, b) => b.d - a.d).forEach(i => i.draw());
+
+  if (mode === "laser") label("Laser", [-8.5, 0, 0]);
+  if (mode === "photon") {
+    label("Einzelphotonenquelle", [-8.5, 0, 0]);
+    label("Detektor 1", [0, 11, 0]);
+    label("Detektor 2", [11, 0, 0]);
+  }
+}
+
+function showClicks() {
+  $("#n1").textContent = clicks[0];
+  $("#n2").textContent = clicks[1];
+  $("#sum").textContent = clicks[0] + clicks[1];
+}
+
+function endFlash() {
+  clearTimeout(flashTimer);
+  flash = -1;
+  draw();
+}
+
+function setMode(value) {
+  mode = value;
+  $("#counter").hidden = mode !== "photon";
+  endFlash();
+}
+
+$("#source").addEventListener("change", e => setMode(e.target.value));
+
+$("#send").addEventListener("click", () => {
+  clearTimeout(flashTimer);
+  flash = Math.random() < 0.5 ? 0 : 1;
+  clicks[flash]++;
+  showClicks();
+  draw();
+  flashTimer = setTimeout(endFlash, 200);
+});
+
+$("#reset").addEventListener("click", () => {
+  clicks = [0, 0];
+  showClicks();
+  endFlash();
+});
+
+canvas.addEventListener("pointerdown", e => canvas.setPointerCapture(e.pointerId));
+canvas.addEventListener("pointermove", e => {
+  if (!canvas.hasPointerCapture(e.pointerId)) return;
+  turn += e.movementX * 0.008;
+  tilt = Math.max(0.05, Math.min(Math.PI / 2, tilt + e.movementY * 0.008));
+  draw();
+});
+
+new ResizeObserver(() => {
+  const r = window.devicePixelRatio || 1;
+  W = canvas.clientWidth;
+  H = canvas.clientHeight;
+  canvas.width = W * r;
+  canvas.height = H * r;
+  ctx.setTransform(r, 0, 0, r, 0, 0);
+  scale = Math.min(W / 27, H / 28);
+  draw();
+}).observe(canvas);
+
+// Browser stellen beim Neuladen die letzte Auswahl wieder her
+setMode($("#source input:checked").value);
+</script>
+</body>
+</html>
